@@ -65,6 +65,7 @@ type Evaluator struct {
 	resultBuffers [ringSize]*cl.MemObject
 	hostCands     [ringSize][]float32
 	hostResults   [ringSize][]float32
+	order         [ringSize][]int
 	evalSlots     [ringSize]evalSlot
 	nextEvalSlot  int
 	evalSeq       uint64
@@ -595,7 +596,35 @@ func (e *Evaluator) SubmitEval(cands []model.Candidate) (EvalTicket, error) {
 	}
 
 	packed := e.hostCands[slot][:count*7]
-	for i, c := range cands {
+	// Group nearby candidates so concurrent work groups can reuse cached pixels.
+	tile := func(x, y float32) int { return ((int(y)>>6)&15)*16 + ((int(x) >> 6) & 15) }
+	order := e.order[slot][:0]
+	var starts [256]int
+	group := count >= 4096 && e.UseWorkGroupEval && e.width*e.height >= 150000
+	if group {
+		if cap(order) < count {
+			order = make([]int, count)
+		}
+		order = order[:count]
+		for i := range cands {
+			b := tile(cands[i].X, cands[i].Y)
+			starts[b]++
+		}
+		offset := 0
+		for i, n := range starts {
+			starts[i] = offset
+			offset += n
+		}
+	}
+	e.order[slot] = order
+	for j, c := range cands {
+		i := j
+		if group {
+			b := tile(c.X, c.Y)
+			i = starts[b]
+			starts[b]++
+			order[i] = j
+		}
 		base := i * 7
 		packed[base+0] = c.X
 		packed[base+1] = c.Y
@@ -722,7 +751,11 @@ func (e *Evaluator) WaitEval(t EvalTicket) ([]EvalResult, error) {
 	flat := e.hostResults[t.slot][:t.count*4]
 	out := make([]EvalResult, t.count)
 	for i := 0; i < t.count; i++ {
-		out[i] = EvalResult{
+		j := i
+		if len(e.order[t.slot]) > 0 {
+			j = e.order[t.slot][i]
+		}
+		out[j] = EvalResult{
 			Score: flat[i*4+0],
 			R:     flat[i*4+1],
 			G:     flat[i*4+2],
