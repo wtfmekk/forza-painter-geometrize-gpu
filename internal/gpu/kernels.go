@@ -285,16 +285,21 @@ __kernel void evaluate_candidates_v4(
 
     int sampleStride = max(sampleStep, 1);
 
+    int row = lid / bw;
+    int col = lid - row * bw;
+    int stepY = WG_SIZE / bw;
+    int stepX = WG_SIZE - stepY * bw;
     for (int ci = lid; ci < totalCells; ci += WG_SIZE) {
-        int ly = ci / bw;
-        int lx = ci % bw;
-        int x = xMin + lx;
-        int y = yMin + ly;
+        int x = xMin + col;
+        int y = yMin + row;
+        col += stepX;
+        int wrap = col >= bw;
+        col -= wrap * bw;
+        row += stepY + wrap;
 
-        if (((x - xMin) % sampleStride) != 0 || ((y - yMin) % sampleStride) != 0) {
+        if (sampleStride > 1 && ((x - xMin) % sampleStride || (y - yMin) % sampleStride)) {
             continue;
         }
-
         float dx = ((float)x + 0.5f) - cx;
         float dy = ((float)y + 0.5f) - cy;
         float xr = dx * cosT + dy * sinT;
@@ -349,17 +354,29 @@ __kernel void evaluate_candidates_v4(
 
     barrier(CLK_LOCAL_MEM_FENCE);
 
-    // Tree reduction: log2(256) = 8 rounds.
-    for (int stride = WG_SIZE / 2; stride > 0; stride >>= 1) {
-        if (lid < stride) {
-            int a = lid * 19;
-            int b = (lid + stride) * 19;
-            for (int k = 0; k < 19; k++) {
-                l_data[a + k] += l_data[b + k];
-            }
-        }
-        barrier(CLK_LOCAL_MEM_FENCE);
-    }
+    // Each lane starts at its own cell index. Higher lanes have only
+    // zeros when the bounding box fits in the lower half of a stage.
+    // Stage guards are uniform across the group, including each barrier.
+    // Keep the original pairings and addition order for every live lane.
+    #define REDUCE_STAGE(S) do { \
+        if (totalCells > (S)) { \
+            if (lid < (S)) { \
+                for (int k = 0; k < 19; k++) { \
+                    l_data[off+k] += l_data[off+k+(S)*19]; \
+                } \
+            } \
+            barrier(CLK_LOCAL_MEM_FENCE); \
+        } \
+    } while (0)
+    REDUCE_STAGE(128);
+    REDUCE_STAGE(64);
+    REDUCE_STAGE(32);
+    REDUCE_STAGE(16);
+    REDUCE_STAGE(8);
+    REDUCE_STAGE(4);
+    REDUCE_STAGE(2);
+    REDUCE_STAGE(1);
+    #undef REDUCE_STAGE
 
     // Only work-item 0 writes the final result for this candidate.
     if (lid != 0) {
