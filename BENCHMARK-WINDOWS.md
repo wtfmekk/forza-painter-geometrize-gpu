@@ -56,3 +56,43 @@ vulkan-1800-4-parallel 161.267 44 verified
 vulkan-1800-4-serial 240.335 44 verified
 vulkan 1800 {'serial': 240.02, 'parallel': 160.695}
 ~~~
+## Isolating transparency screening
+
+Run these commands in the generator checkout with Go, Python 3.10+ and the same OpenCL and Vulkan C compiler environment used for the generator. Each output directory must be new. The script uses a Go build overlay for the unfiltered reference and leaves the checkout sources intact.
+
+    python screen-bench.py --out ../screen-ring
+    python screen-bench.py --out ../screen-demo --image demo/ayylmao.png
+
+Windows GTX 1650 Ti, OpenCL, generator a765cc1. Both paths retain the parallel pipeline, seed 3060, 200 layers, 120,000 proposals and 5,000 mutations per layer. Process times include startup and JSON writes, with no previews. Each run matched both checkpoints and the final JSON byte for byte within its workload. This comparison differs from the serial versus parallel benchmark above, where both paths screen candidates.
+
+The synthetic 965 x 965 transparent ring rejected 91.3% of random proposals and ran 10.49 times as fast. The bundled 328 x 328 demo rejected 13.7% and ran 1.22 times as fast. Dimensions and content both differ, so these ratios should not be extrapolated to other artwork.
+
+### Ring
+
+~~~
+Image SHA256 a27051647e0be58c925782b52d585d461fddb26ae4fc6db4ccb32c456275618e
+1-off 39.055 seconds, verified
+1-on 3.822 seconds, verified Transparency screen: rejected 21915371 before GPU; evaluated 2084629 random candidates
+2-on 3.781 seconds, verified Transparency screen: rejected 21915371 before GPU; evaluated 2084629 random candidates
+2-off 39.734 seconds, verified
+3-off 40.038 seconds, verified
+3-on 3.851 seconds, verified Transparency screen: rejected 21915371 before GPU; evaluated 2084629 random candidates
+4-on 3.773 seconds, verified Transparency screen: rejected 21915371 before GPU; evaluated 2084629 random candidates
+4-off 40.227 seconds, verified
+Median off 39.886s, on 3.802s, ratio 10.49x
+~~~
+
+### Demo
+
+~~~
+Image SHA256 7e72621ba1cedb6848195fe0801e767132933e7367529f687ee335abb9982cbb
+1-off 13.915 seconds, verified
+1-on 11.313 seconds, verified Transparency screen: rejected 3289203 before GPU; evaluated 20710797 random candidates
+2-on 11.326 seconds, verified Transparency screen: rejected 3289203 before GPU; evaluated 20710797 random candidates
+2-off 13.868 seconds, verified
+3-off 13.904 seconds, verified
+3-on 11.37 seconds, verified Transparency screen: rejected 3289203 before GPU; evaluated 20710797 random candidates
+4-on 11.438 seconds, verified Transparency screen: rejected 3289203 before GPU; evaluated 20710797 random candidates
+4-off 13.895 seconds, verified
+Median off 13.899s, on 11.348s, ratio 1.22x
+~~~
