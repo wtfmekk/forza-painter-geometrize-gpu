@@ -101,6 +101,8 @@ func ParseSettings(path string) (model.Settings, error) {
 			cfg.ForceOpaqueShapes = parseBool(value, cfg.ForceOpaqueShapes)
 		case "enableMultiPrimitiveShapes":
 			cfg.EnableMultiPrimitiveShapes = parseBool(value, cfg.EnableMultiPrimitiveShapes)
+		case "detailSearch":
+			cfg.DetailSearch = parseBool(value, cfg.DetailSearch)
 		case "posterizeLevels":
 			cfg.PosterizeLevels = parseInt(value, cfg.PosterizeLevels)
 		case "previewEvery":

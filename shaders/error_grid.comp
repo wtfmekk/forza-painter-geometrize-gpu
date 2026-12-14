@@ -33,7 +33,8 @@ void main() {
         int row = y * width;
         for (int x = x0; x < x1; ++x) {
             int p = row + x;
-            if ((mask[p >> 5] & (1u << (uint(p) & 31u))) == 0u) {
+            float weight = float((mask[p >> 4] >> (2u * (uint(p) & 15u))) & 3u);
+            if (weight == 0.0) {
                 continue;
             }
             vec4 t = target[p];
@@ -50,7 +51,7 @@ void main() {
             float dg = tg - sg;
             float db = tb - sb;
             float da = ta - sa;
-            sum += dr * dr + dg * dg + db * db + da * da;
+            sum += (dr * dr + dg * dg + db * db + da * da) * weight;
         }
     }
     gridOut[gy * gridW + gx] = sum;

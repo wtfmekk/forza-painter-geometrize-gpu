@@ -22,10 +22,10 @@ if (-not $glslc) {
 
 Write-Host "Compiling GLSL shaders to SPIR-V..."
 $shaders = @(
-    @{src='eval_v3.comp';     spv='eval_v3.comp.spv'},
-    @{src='eval_v4.comp';     spv='eval_v4.comp.spv'},
-    @{src='apply.comp';       spv='apply.comp.spv'},
-    @{src='error_grid.comp';  spv='error_grid.comp.spv'}
+    @{src='eval_v3.comp';     spv='weights-v1-eval_v3.comp.spv'},
+    @{src='eval_v4.comp';     spv='weights-v1-eval_v4.comp.spv'},
+    @{src='apply.comp';       spv='weights-v1-apply.comp.spv'},
+    @{src='error_grid.comp';  spv='weights-v1-error_grid.comp.spv'}
 )
 
 foreach ($s in $shaders) {

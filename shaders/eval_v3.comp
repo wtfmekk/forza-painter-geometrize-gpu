@@ -54,7 +54,8 @@ void main() {
     xMax = min(width - 1, xMax);
     yMax = min(height - 1, yMax);
 
-    int N   = 0;
+    float weightSum = 0.0;
+    int N = 0;
     int Nt  = 0;
     float sTR  = 0.0; float sTG  = 0.0; float sTB  = 0.0; float sTA  = 0.0;
     float sCR  = 0.0; float sCG  = 0.0; float sCB  = 0.0; float sCA  = 0.0;
@@ -74,7 +75,8 @@ void main() {
                 continue;
             }
             int p = row + x;
-            if ((mask[p >> 5] & (1u << (uint(p) & 31u))) == 0u) {
+            float weight = float((mask[p >> 4] >> (2u * (uint(p) & 15u))) & 3u);
+            if (weight == 0.0) {
                 Nt++;
                 continue;
             }
@@ -91,12 +93,13 @@ void main() {
             float sb = s.z;
             float sa = s.w;
 
-            sTR += tr; sTG += tg; sTB += tb; sTA += ta;
-            sCR += sr; sCG += sg; sCB += sb; sCA += sa;
-            sCR2 += sr * sr; sCG2 += sg * sg;
-            sCB2 += sb * sb; sCA2 += sa * sa;
-            sTCR += tr * sr; sTCG += tg * sg;
-            sTCB += tb * sb; sTCA += ta * sa;
+            sTR += (tr) * weight; sTG += (tg) * weight; sTB += (tb) * weight; sTA += (ta) * weight;
+            sCR += (sr) * weight; sCG += (sg) * weight; sCB += (sb) * weight; sCA += (sa) * weight;
+            sCR2 += (sr * sr) * weight; sCG2 += (sg * sg) * weight;
+            sCB2 += (sb * sb) * weight; sCA2 += (sa * sa) * weight;
+            sTCR += (tr * sr) * weight; sTCG += (tg * sg) * weight;
+            sTCB += (tb * sb) * weight; sTCA += (ta * sa) * weight;
+            weightSum += weight;
             N++;
         }
     }
@@ -106,7 +109,7 @@ void main() {
         return;
     }
 
-    float Nf   = float(N);
+    float Nf = weightSum;
     float invN = 1.0 / Nf;
     float invA = 1.0 - ca;
 

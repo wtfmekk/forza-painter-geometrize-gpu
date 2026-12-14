@@ -3,6 +3,7 @@ package gpu
 /*
 #cgo windows CFLAGS: -IC:/VulkanSDK/1.4.350.0/Include
 #cgo windows LDFLAGS: -LC:/VulkanSDK/1.4.350.0/Lib -lvulkan-1
+#cgo linux LDFLAGS: -lvulkan
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -515,10 +516,12 @@ func init() {
 		return nil
 	}
 
-	spvEvalV3 = load("eval_v3.comp.spv")
-	spvEvalV4 = load("eval_v4.comp.spv")
-	spvApply = load("apply.comp.spv")
-	spvErrorGrid = load("error_grid.comp.spv")
+	// These shaders use a two-bit pixel weight instead of the original
+	// one-bit mask. Distinct names prevent loading incompatible shaders.
+	spvEvalV3 = load("weights-v1-eval_v3.comp.spv")
+	spvEvalV4 = load("weights-v1-eval_v4.comp.spv")
+	spvApply = load("weights-v1-apply.comp.spv")
+	spvErrorGrid = load("weights-v1-error_grid.comp.spv")
 }
 
 type vulkanBackend struct {
@@ -676,16 +679,12 @@ func newVulkanBackend(target, current []float32, maskData []uint8, width, height
 		sampleStep:     1,
 	}
 
-	// Pack the per-pixel opaque mask into 1-bit-per-pixel words.
-	// shaders read it via bit-test, which is dramatically cheaper than
-	// fetching a whole float per pixel. Each uint32 stores 32 pixels:
-	// pixel p is opaque iff (mask[p>>5] >> (p & 31)) & 1.
-	maskPackedLen := (v.pixelCount + 31) / 32
+	// Pack sixteen two-bit weights per word. Zero means transparent
+	// and the remaining values carry the scoring weight.
+	maskPackedLen := (v.pixelCount + 15) / 16
 	maskPacked := make([]uint32, maskPackedLen)
 	for i, m := range maskData {
-		if m != 0 {
-			maskPacked[i>>5] |= 1 << (uint(i) & 31)
-		}
+		maskPacked[i>>4] |= uint32(min(m, 3)) << (2 * (uint(i) & 15))
 	}
 
 	targetSize := len(target) * 4

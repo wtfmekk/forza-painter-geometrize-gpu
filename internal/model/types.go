@@ -8,6 +8,7 @@ type Settings struct {
 	MutatedSamples                int
 	ForceOpaqueShapes             bool
 	EnableMultiPrimitiveShapes    bool
+	DetailSearch                  bool
 	PosterizeLevels               int
 	PreviewEvery                  int
 	RandomSamples                 int

@@ -17,7 +17,7 @@ layout(push_constant) uniform Params {
     int candidateCount;
 };
 
-shared float l_data[256 * 18];
+shared float l_data[256 * 19];
 
 void main() {
     uint gid = gl_WorkGroupID.x;
@@ -61,7 +61,8 @@ void main() {
     int bw = max(xMax - xMin + 1, 1);
     int totalCells = bw * max(yMax - yMin + 1, 1);
 
-    int N   = 0;
+    float weightSum = 0.0;
+    int N = 0;
     int Nt  = 0;
     float sTR  = 0.0; float sTG  = 0.0; float sTB  = 0.0; float sTA  = 0.0;
     float sCR  = 0.0; float sCG  = 0.0; float sCB  = 0.0; float sCA  = 0.0;
@@ -99,7 +100,8 @@ void main() {
             continue;
         }
         int p = y * width + x;
-        if ((mask[p >> 5] & (1u << (uint(p) & 31u))) == 0u) {
+        float weight = float((mask[p >> 4] >> (2u * (uint(p) & 15u))) & 3u);
+        if (weight == 0.0) {
             Nt++;
             continue;
         }
@@ -116,16 +118,17 @@ void main() {
 		float sb = s.z;
 		float sa = s.w;
 
-        sTR += tr; sTG += tg; sTB += tb; sTA += ta;
-        sCR += sr; sCG += sg; sCB += sb; sCA += sa;
-        sCR2 += sr * sr; sCG2 += sg * sg;
-        sCB2 += sb * sb; sCA2 += sa * sa;
-        sTCR += tr * sr; sTCG += tg * sg;
-        sTCB += tb * sb; sTCA += ta * sa;
+        sTR += (tr) * weight; sTG += (tg) * weight; sTB += (tb) * weight; sTA += (ta) * weight;
+        sCR += (sr) * weight; sCG += (sg) * weight; sCB += (sb) * weight; sCA += (sa) * weight;
+        sCR2 += (sr * sr) * weight; sCG2 += (sg * sg) * weight;
+        sCB2 += (sb * sb) * weight; sCA2 += (sa * sa) * weight;
+        sTCR += (tr * sr) * weight; sTCG += (tg * sg) * weight;
+        sTCB += (tb * sb) * weight; sTCA += (ta * sa) * weight;
+        weightSum += weight;
         N++;
     }
 
-    int off = int(lid) * 18;
+    int off = int(lid) * 19;
     l_data[off +  0] = float(N);  l_data[off +  1] = float(Nt);
     l_data[off +  2] = sTR;       l_data[off +  3] = sTG;
     l_data[off +  4] = sTB;       l_data[off +  5] = sTA;
@@ -135,15 +138,16 @@ void main() {
     l_data[off + 12] = sCB2;      l_data[off + 13] = sCA2;
     l_data[off + 14] = sTCR;      l_data[off + 15] = sTCG;
     l_data[off + 16] = sTCB;      l_data[off + 17] = sTCA;
+    l_data[off + 18] = weightSum;
 
     barrier();
     memoryBarrierShared();
 
     for (int stride = 128; stride > 0; stride >>= 1) {
         if (lid < stride) {
-            int a = int(lid) * 18;
-            int b = (int(lid) + stride) * 18;
-            for (int k = 0; k < 18; k++) {
+            int a = int(lid) * 19;
+            int b = (int(lid) + stride) * 19;
+            for (int k = 0; k < 19; k++) {
                 l_data[a + k] += l_data[b + k];
             }
         }
@@ -160,13 +164,14 @@ void main() {
     sCR = l_data[6];  sCG = l_data[7];  sCB = l_data[8];  sCA = l_data[9];
     sCR2= l_data[10]; sCG2= l_data[11]; sCB2= l_data[12]; sCA2= l_data[13];
     sTCR= l_data[14]; sTCG= l_data[15]; sTCB= l_data[16]; sTCA= l_data[17];
+    weightSum = l_data[18];
 
     if (N == 0 || Nt > 64 || Nt * 400 > N) {
         results[gid] = vec4(3.402823466e+38, 0.0, 0.0, 0.0);
         return;
     }
 
-    float Nf   = float(N);
+    float Nf = weightSum;
     float invN = 1.0 / Nf;
     float invA = 1.0 - ca;
 

@@ -37,7 +37,7 @@ void main() {
     int x = xMin + lx;
     int y = yMin + ly;
     int p = y * width + x;
-    if ((mask[p >> 5] & (1u << (uint(p) & 31u))) == 0u) {
+    if (((mask[p >> 4] >> (2u * (uint(p) & 15u))) & 3u) == 0u) {
         return;
     }
 

@@ -10,7 +10,7 @@ import (
 	"forza-painter-geometrize-go/internal/model"
 )
 
-func restoreCheckpoint(path string, prepared *imageutil.PreparedImage, forceOpaque, enableMultiPrimitive bool, evaluator gpu.Backend) ([]model.Shape, int, error) {
+func restoreCheckpoint(path string, prepared *imageutil.PreparedImage, forceOpaque, enableMultiPrimitive bool, evaluator gpu.Backend, preserve bool) ([]model.Shape, int, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read checkpoint: %w", err)
@@ -22,9 +22,30 @@ func restoreCheckpoint(path string, prepared *imageutil.PreparedImage, forceOpaq
 	if len(payload.Shapes) == 0 {
 		return nil, 0, fmt.Errorf("checkpoint has no shapes")
 	}
+	// Region refinement must score against the original canvas background,
+	// rather than the transparent background of the selection-masked target.
+	if preserve && looksLikeBackground(payload.Shapes[0]) {
+		bg := payload.Shapes[0].Color
+		alpha := float32(bg[3]) / 255
+		for pixel, selected := range prepared.OpaqueMask {
+			if selected == 0 {
+				continue
+			}
+			for channel := 0; channel < 3; channel++ {
+				prepared.Current[pixel*4+channel] = float32(bg[channel]) / 255 * alpha
+			}
+			prepared.Current[pixel*4+3] = alpha
+		}
+		for channel := 0; channel < 4; channel++ {
+			prepared.BackgroundRGBA[channel] = uint8(bg[channel])
+		}
+		if err := evaluator.ResetCurrentBuffer(prepared.Current); err != nil {
+			return nil, 0, err
+		}
+	}
 
-	currentError, opaquePixels := computeTotalError(prepared.Target, prepared.Current, prepared.OpaqueMask)
-	denom := float64(maxInt(1, opaquePixels*4))
+	currentError, totalWeight := computeTotalError(prepared.Target, prepared.Current, prepared.OpaqueMask)
+	denom := float64(maxInt(1, totalWeight*4))
 	shapes := []model.Shape{backgroundShape(prepared, normalizeScore(currentError, denom))}
 
 	restored := 0
@@ -43,7 +64,7 @@ func restoreCheckpoint(path string, prepared *imageutil.PreparedImage, forceOpaq
 		shapes = append(shapes, toShape(final, shape.Score, enableMultiPrimitive))
 		restored++
 	}
-	if restored == 0 {
+	if restored == 0 && !preserve {
 		return nil, 0, fmt.Errorf("checkpoint has no drawable shapes to restore")
 	}
 	if err := evaluator.Flush(); err != nil {

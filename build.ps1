@@ -1,5 +1,5 @@
 param(
-    [string]$OutputName = 'forza-painter-geometrize-go.exe'
+    [string]$OutputName = 'forza-painter-sharp.exe'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -88,16 +88,16 @@ try {
         if (!(Test-Path $shaderOut)) {
             New-Item -ItemType Directory -Path $shaderOut | Out-Null
         }
-        Copy-Item (Join-Path $shaderDir '*.spv') $shaderOut -Force
+        Copy-Item (Join-Path $shaderDir 'weights-v1-*.spv') $shaderOut -Force
     }
     Write-Host ""
     Write-Host "Release package created under: $distDir"
     Write-Host ""
     Write-Host "Run with OpenCL:"
-    Write-Host "  .\dist\forza-painter-geometrize-go.exe --backend opencl <image.png>"
+    Write-Host "  .\dist\forza-painter-sharp.exe --backend opencl <image.png>"
     Write-Host ""
     Write-Host "Run with Vulkan:"
-    Write-Host "  .\dist\forza-painter-geometrize-go.exe --backend vulkan <image.png>"
+    Write-Host "  .\dist\forza-painter-sharp.exe --backend vulkan <image.png>"
 }
 finally {
     Pop-Location

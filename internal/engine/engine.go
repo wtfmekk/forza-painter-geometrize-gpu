@@ -16,15 +16,16 @@ import (
 )
 
 type Options struct {
-	ImagePath     string
-	SettingsPath  string
-	Profile       string
-	OutputPath    string
-	PreviewPath   string
-	WorkspaceRoot string
-	Seed          int64
-	Backend       string
-	ResumePath    string
+	ImagePath      string
+	SettingsPath   string
+	Profile        string
+	OutputPath     string
+	PreviewPath    string
+	WorkspaceRoot  string
+	Seed           int64
+	Backend        string
+	ResumePath     string
+	PreserveResume bool
 }
 
 const (
@@ -60,6 +61,9 @@ func Run(opts Options) error {
 	prepared, err := imageutil.LoadAndPrepare(opts.ImagePath, cfg.MaxResolution)
 	if err != nil {
 		return err
+	}
+	if cfg.DetailSearch {
+		weightTargetEdges(prepared)
 	}
 
 	maxBatch := cfg.RandomSamples
@@ -123,9 +127,9 @@ func Run(opts Options) error {
 
 	fmt.Printf("Backend: %s\n", resolveBackendName(opts.Backend))
 
-	rng := rand.New(rand.NewSource(seedValue(opts.Seed)))
-	currentError, opaquePixels := computeTotalError(prepared.Target, prepared.Current, prepared.OpaqueMask)
-	denom := float64(maxInt(1, opaquePixels*4))
+	seed := seedValue(opts.Seed)
+	currentError, totalWeight := computeTotalError(prepared.Target, prepared.Current, prepared.OpaqueMask)
+	denom := float64(maxInt(1, totalWeight*4))
 
 	shapes := []model.Shape{backgroundShape(prepared, normalizeScore(currentError, denom))}
 	acceptedShapes := 0
@@ -138,7 +142,7 @@ func Run(opts Options) error {
 		resumePath = cfg.LoadGeometry
 	}
 	if resumePath != "" {
-		restoredShapes, restoredCount, resumeErr := restoreCheckpoint(resumePath, prepared, cfg.ForceOpaqueShapes, cfg.EnableMultiPrimitiveShapes, evaluator)
+		restoredShapes, restoredCount, resumeErr := restoreCheckpoint(resumePath, prepared, cfg.ForceOpaqueShapes, cfg.EnableMultiPrimitiveShapes, evaluator, opts.PreserveResume)
 		if resumeErr != nil {
 			return resumeErr
 		}
@@ -147,8 +151,8 @@ func Run(opts Options) error {
 		}
 		shapes = restoredShapes
 		acceptedShapes = restoredCount
-		currentError, opaquePixels = computeTotalError(prepared.Target, prepared.Current, prepared.OpaqueMask)
-		denom = float64(maxInt(1, opaquePixels*4))
+		currentError, totalWeight = computeTotalError(prepared.Target, prepared.Current, prepared.OpaqueMask)
+		denom = float64(maxInt(1, totalWeight*4))
 		fmt.Printf("Resumed from checkpoint: %s (%d/%d shapes)\n", resumePath, acceptedShapes, cfg.StopAt)
 	}
 
@@ -168,8 +172,27 @@ func Run(opts Options) error {
 	fmt.Printf("Hill climb: %d rounds x %d mutations (move +/- %.1fpx, radius +/- %.1fpx, theta +/- 30deg)\n",
 		hillClimbRounds, mutationsPerRound, moveStep, radiusStep)
 	fmt.Println("Pipeline: async (in-order queue, ring=3; sampler 1-shape stale)")
-	fmt.Println("Scoring mode: DeltaE with GPU-computed optimal color (negative = better)")
+	if cfg.DetailSearch {
+		fmt.Println("Detail search: multiscale candidates and full-resolution, edge-weighted scoring on the export grid")
+	} else {
+		fmt.Println("Scoring mode: DeltaE with GPU-computed optimal color (negative = better)")
+	}
 
+	var spillFilter *transparentFilter
+	if cfg.DetailSearch && prepared.HasTransparency {
+		spillFilter = newTransparentFilter(prepared.Width, prepared.Height, prepared.OpaqueMask)
+	}
+	pipeline := newDetailPipeline(cfg, prepared, spillFilter)
+	var source detailSource
+	var rng *rand.Rand
+	if pipeline != nil {
+		fmt.Printf("Detail pipeline: %d geometry workers, ordered GPU batches of up to %d candidates\n", pipeline.workers, detailBlock*blocksPerEval)
+		source.Seed(seed)
+		rng = rand.New(&source)
+	} else {
+		rng = rand.New(rand.NewSource(seed))
+	}
+	filtered, evaluated := 0, 0
 	consecutiveNoImprove := 0
 	finalPruneAttempts := 0
 	lastPrunedMilestone := 0
@@ -187,15 +210,39 @@ func Run(opts Options) error {
 			progress = float32(acceptedShapes) / float32(cfg.StopAt)
 		}
 
-		evaluator.SetSampleStep(scoringSampleStep(cfg, progress))
+		sampleStep := scoringSampleStep(cfg, progress)
+		if cfg.DetailSearch {
+			// A coarse stride can skip narrow candidates entirely.
+			sampleStep = 1
+		}
+		evaluator.SetSampleStep(sampleStep)
 
 		// fmt.Printf("[%d/%d] Scoring sample step: %d\n",
 		// 	step, cfg.StopAt, evaluator.SampleStep)
 
-		randomCands := randomCandidates(rng, prepared, cfg.RandomSamples, cfg.ForceOpaqueShapes, cfg.EnableMultiPrimitiveShapes, sampler, progress)
+		var best model.Candidate
+		var bestScore float32
+		if pipeline != nil {
+			var scored int
+			best, bestScore, scored, err = pipeline.search(evaluator, &source, sampler, cfg.ForceOpaqueShapes, progress, acceptedShapes)
+			filtered += cfg.RandomSamples - scored
+			evaluated += scored
+			fmt.Printf("[%d/%d] Evaluated random samples on GPU (%d)...\n", step, cfg.StopAt, scored)
+		} else {
+			randomCands := randomCandidates(rng, prepared, cfg.RandomSamples, cfg.ForceOpaqueShapes, cfg.EnableMultiPrimitiveShapes, sampler, progress, cfg.DetailSearch)
+			if cfg.DetailSearch {
+				quantizeBatch(randomCands, prepared, cfg)
+				if spillFilter != nil {
+					originalCount := len(randomCands)
+					randomCands = spillFilter.keepPossible(randomCands)
+					filtered += originalCount - len(randomCands)
+					evaluated += len(randomCands)
+				}
+			}
 
-		fmt.Printf("[%d/%d] Evaluating random sample batch on GPU (%d)...\n", step, cfg.StopAt, len(randomCands))
-		best, bestScore, err := submitAndPickBest(evaluator, randomCands, acceptedShapes)
+			fmt.Printf("[%d/%d] Evaluating random sample batch on GPU (%d)...\n", step, cfg.StopAt, len(randomCands))
+			best, bestScore, err = submitAndPickBest(evaluator, randomCands, acceptedShapes)
+		}
 		if err != nil {
 			return err
 		}
@@ -204,7 +251,14 @@ func Run(opts Options) error {
 		if hillClimbRounds > 0 && mutationsPerRound > 0 && bestScore < 0 {
 			improved := 0
 			for round := 0; round < hillClimbRounds; round++ {
-				mutations := mutatedCandidates(rng, prepared, best, mutationsPerRound, cfg.ForceOpaqueShapes, cfg.EnableMultiPrimitiveShapes, moveStep, radiusStep)
+				move, radius := moveStep, radiusStep
+				if cfg.DetailSearch {
+					move, radius = detailMutationSteps(best, move, radius, round)
+				}
+				mutations := mutatedCandidates(rng, prepared, best, mutationsPerRound, cfg.ForceOpaqueShapes, cfg.EnableMultiPrimitiveShapes, move, radius)
+				if cfg.DetailSearch {
+					quantizeBatch(mutations, prepared, cfg)
+				}
 				roundBest, roundScore, mutErr := submitAndPickBest(evaluator, mutations, acceptedShapes)
 				if mutErr != nil {
 					return mutErr
@@ -219,7 +273,7 @@ func Run(opts Options) error {
 				step, cfg.StopAt, hillClimbRounds, bestScore, improved)
 		}
 
-		if bestScore >= minImproveDelta {
+		if bestScore >= minImproveDelta || (cfg.DetailSearch && isRejectedEvalScore(bestScore)) {
 			consecutiveNoImprove++
 			fmt.Printf("[%d/%d] No improvement (delta %.6f). Retry %d/%d\n", step, cfg.StopAt, bestScore, consecutiveNoImprove, maxNoImproveRetries)
 			if consecutiveNoImprove >= maxNoImproveRetries {
@@ -237,9 +291,12 @@ func Run(opts Options) error {
 		// Re-evaluate the final integer-quantized candidate so the applied
 		// canvas and score bookkeeping match the exported geometry.
 		final := quantizeCandidate(best, prepared.Width, prepared.Height, cfg.ForceOpaqueShapes, cfg.EnableMultiPrimitiveShapes)
-		final, finalScore, err := submitAndPickBest(evaluator, []model.Candidate{final}, acceptedShapes)
-		if err != nil {
-			return err
+		finalScore := bestScore
+		if !cfg.DetailSearch {
+			final, finalScore, err = submitAndPickBest(evaluator, []model.Candidate{final}, acceptedShapes)
+			if err != nil {
+				return err
+			}
 		}
 		if isRejectedEvalScore(finalScore) {
 			consecutiveNoImprove++
@@ -288,7 +345,7 @@ func Run(opts Options) error {
 		isMilestonePass := acceptedShapes > 0 && acceptedShapes%500 == 0 && acceptedShapes > lastPrunedMilestone
 		isFinalPass := acceptedShapes == cfg.StopAt && finalPruneAttempts < maxFinalPrunes
 
-		if isMilestonePass || isFinalPass {
+		if !(opts.PreserveResume && resumePath != "") && (isMilestonePass || isFinalPass) {
 			if isFinalPass {
 				fmt.Printf("[%d/%d] Reached target! Running final occlusion culling and compaction pass (%d/%d)...\n",
 					acceptedShapes, cfg.StopAt, finalPruneAttempts+1, maxFinalPrunes)
@@ -387,6 +444,9 @@ func Run(opts Options) error {
 		fmt.Printf("[%d/%d] Step completed in %s\n", acceptedShapes, cfg.StopAt, time.Since(stepStart).Round(time.Millisecond))
 	}
 
+	if spillFilter != nil {
+		fmt.Printf("Transparency screen: rejected %d before GPU; evaluated %d random candidates\n", filtered, evaluated)
+	}
 	if acceptedShapes < cfg.StopAt {
 		fmt.Printf("Finished early with %d/%d shapes due to no-improvement stopping rule\n", acceptedShapes, cfg.StopAt)
 	}
@@ -532,15 +592,7 @@ func (s *errorSampler) sample(rng *rand.Rand) (float32, float32) {
 	return x, y
 }
 
-// randomCandidates seeds candidates whose CENTER is biased towards the
-// regions of the image that still have the most error. Geometry (radius,
-// angle) is randomized; color is left zero because the GPU evaluator
-// computes the optimal color analytically and writes it back in the
-// EvalResult.
-func randomCandidates(rng *rand.Rand, prepared *imageutil.PreparedImage, count int, forceOpaque, enableMultiPrimitive bool, sampler *errorSampler, progress float32) []model.Candidate {
-	out := make([]model.Candidate, 0, count)
-	w := float32(prepared.Width)
-	h := float32(prepared.Height)
+func randomMaxRadius(prepared *imageutil.PreparedImage, progress float32) float32 {
 	diag := float32(math.Sqrt(float64(prepared.Width*prepared.Width) + float64(prepared.Height*prepared.Height)))
 
 	if progress < 0 {
@@ -555,6 +607,19 @@ func randomCandidates(rng *rand.Rand, prepared *imageutil.PreparedImage, count i
 	if maxRadius < 4 {
 		maxRadius = 4
 	}
+	return maxRadius
+}
+
+// randomCandidates seeds candidates whose CENTER is biased towards the
+// regions of the image that still have the most error. Geometry (radius,
+// angle) is randomized; color is left zero because the GPU evaluator
+// computes the optimal color analytically and writes it back in the
+// EvalResult.
+func randomCandidates(rng *rand.Rand, prepared *imageutil.PreparedImage, count int, forceOpaque, enableMultiPrimitive bool, sampler *errorSampler, progress float32, detail bool) []model.Candidate {
+	out := make([]model.Candidate, 0, count)
+	w := float32(prepared.Width)
+	h := float32(prepared.Height)
+	maxRadius := randomMaxRadius(prepared, progress)
 	minRadius := float32(2)
 
 	for i := 0; i < count; i++ {
@@ -575,7 +640,7 @@ func randomCandidates(rng *rand.Rand, prepared *imageutil.PreparedImage, count i
 		if !forceOpaque {
 			alpha = randRange(rng, 0.3, 1.0)
 		}
-		out = append(out, model.Candidate{
+		candidate := model.Candidate{
 			ShapeType: randomShapeType(rng, enableMultiPrimitive),
 			X:         x,
 			Y:         y,
@@ -583,7 +648,11 @@ func randomCandidates(rng *rand.Rand, prepared *imageutil.PreparedImage, count i
 			RY:        snapToValidRX(randRange(rng, minRadius, maxRadius)),
 			Theta:     rng.Float32() * 360,
 			A:         alpha,
-		})
+		}
+		if detail && i%3 != 0 {
+			addDetailGeometry(rng, prepared, &candidate, maxRadius, i%3 == 2, forceOpaque)
+		}
+		out = append(out, candidate)
 	}
 	if len(out) == 0 {
 		out = append(out, model.Candidate{
@@ -802,20 +871,21 @@ func computeTotalError(target, current []float32, opaqueMask []uint8) (float64, 
 		return 0, 0
 	}
 	total := 0.0
-	opaquePixels := 0
+	totalWeight := 0
 	for p := 0; p < len(opaqueMask); p++ {
 		if opaqueMask[p] == 0 {
 			continue
 		}
-		opaquePixels++
+		weight := int(opaqueMask[p])
+		totalWeight += weight
 		idx := p * 4
 		dr := float64(target[idx+0] - current[idx+0])
 		dg := float64(target[idx+1] - current[idx+1])
 		db := float64(target[idx+2] - current[idx+2])
 		da := float64(target[idx+3] - current[idx+3])
-		total += dr*dr + dg*dg + db*db + da*da
+		total += float64(weight) * (dr*dr + dg*dg + db*db + da*da)
 	}
-	return total, opaquePixels
+	return total, totalWeight
 }
 
 func normalizeScore(totalError, denom float64) float64 {

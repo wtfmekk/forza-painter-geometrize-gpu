@@ -11,11 +11,11 @@ package gpu
 //
 //	Crucially this is done in a SINGLE pass over the bounding box. We
 //	accumulate per-channel statistics
-//	  N    = inside pixel count
-//	  Σs   = sum of current
-//	  Σt   = sum of target
-//	  Σs²  = sum of current squared
-//	  Σst  = sum of current * target
+//	  N    = sum of pixel weights
+//	  Σs   = weighted sum of current
+//	  Σt   = weighted sum of target
+//	  Σs²  = weighted sum of current squared
+//	  Σst  = weighted sum of current * target
 //	and then derive both the optimal RGB color AND the analytic delta
 //	error in O(1) post-loop work via the identity
 //
@@ -97,6 +97,7 @@ __kernel void evaluate_candidates_v3(
 
     // Per-channel statistics. 17 floats live in registers across the
     // bbox iteration; modern GPUs have plenty of headroom for this.
+    float weightSum = 0.0f;
     int N = 0;   // opaque pixels inside the ellipse
     int Nt = 0;  // transparent pixels inside the ellipse (penalty bucket)
     float sTR = 0.0f, sTG = 0.0f, sTB = 0.0f, sTA = 0.0f;       // Σ target
@@ -128,7 +129,8 @@ __kernel void evaluate_candidates_v3(
                 continue;
             }
             int p = row + x;
-            if (opaqueMask[p] == 0) {
+            float weight = (float)opaqueMask[p];
+            if (weight == 0.0f) {
                 Nt++;
                 continue;
             }
@@ -136,16 +138,17 @@ __kernel void evaluate_candidates_v3(
             float4 t = target[p];
             float4 s = current[p];
 
-            sTR += t.x; sTG += t.y; sTB += t.z; sTA += t.w;
-            sCR += s.x; sCG += s.y; sCB += s.z; sCA += s.w;
-            sCR2 += s.x * s.x;
-            sCG2 += s.y * s.y;
-            sCB2 += s.z * s.z;
-            sCA2 += s.w * s.w;
-            sTCR += t.x * s.x;
-            sTCG += t.y * s.y;
-            sTCB += t.z * s.z;
-            sTCA += t.w * s.w;
+            sTR += (t.x) * weight; sTG += (t.y) * weight; sTB += (t.z) * weight; sTA += (t.w) * weight;
+            sCR += (s.x) * weight; sCG += (s.y) * weight; sCB += (s.z) * weight; sCA += (s.w) * weight;
+            sCR2 += (s.x * s.x) * weight;
+            sCG2 += (s.y * s.y) * weight;
+            sCB2 += (s.z * s.z) * weight;
+            sCA2 += (s.w * s.w) * weight;
+            sTCR += (t.x * s.x) * weight;
+            sTCG += (t.y * s.y) * weight;
+            sTCB += (t.z * s.z) * weight;
+            sTCA += (t.w * s.w) * weight;
+            weightSum += weight;
             N++;
         }
     }
@@ -163,7 +166,7 @@ __kernel void evaluate_candidates_v3(
         return;
     }
 
-    float Nf = (float)N;
+    float Nf = weightSum;
     float invN = 1.0f / Nf;
     float invA = 1.0f - ca;
 
@@ -272,6 +275,7 @@ __kernel void evaluate_candidates_v4(
     int bw = max(xMax - xMin + 1, 1);
     int totalCells = bw * max(yMax - yMin + 1, 1);
 
+    float weightSum = 0.0f;
     int N = 0, Nt = 0;
     float sTR = 0.0f, sTG = 0.0f, sTB = 0.0f, sTA = 0.0f;
     float sCR = 0.0f, sCG = 0.0f, sCB = 0.0f, sCA = 0.0f;
@@ -310,7 +314,8 @@ __kernel void evaluate_candidates_v4(
             continue;
         }
         int p = y * width + x;
-        if (opaqueMask[p] == 0) {
+        float weight = (float)opaqueMask[p];
+        if (weight == 0.0f) {
             Nt++;
             continue;
         }
@@ -318,18 +323,19 @@ __kernel void evaluate_candidates_v4(
         float4 t = target[p];
         float4 s = current[p];
 
-        sTR += t.x; sTG += t.y; sTB += t.z; sTA += t.w;
-        sCR += s.x; sCG += s.y; sCB += s.z; sCA += s.w;
-        sCR2 += s.x * s.x; sCG2 += s.y * s.y;
-        sCB2 += s.z * s.z; sCA2 += s.w * s.w;
-        sTCR += t.x * s.x; sTCG += t.y * s.y;
-        sTCB += t.z * s.z; sTCA += t.w * s.w;
+        sTR += (t.x) * weight; sTG += (t.y) * weight; sTB += (t.z) * weight; sTA += (t.w) * weight;
+        sCR += (s.x) * weight; sCG += (s.y) * weight; sCB += (s.z) * weight; sCA += (s.w) * weight;
+        sCR2 += (s.x * s.x) * weight; sCG2 += (s.y * s.y) * weight;
+        sCB2 += (s.z * s.z) * weight; sCA2 += (s.w * s.w) * weight;
+        sTCR += (t.x * s.x) * weight; sTCG += (t.y * s.y) * weight;
+        sTCB += (t.z * s.z) * weight; sTCA += (t.w * s.w) * weight;
+        weightSum += weight;
         N++;
     }
 
     // Write partials to local memory (flat, 18 floats per work-item).
-    __local float l_data[WG_SIZE * 18];
-    int off = lid * 18;
+    __local float l_data[WG_SIZE * 19];
+    int off = lid * 19;
     l_data[off +  0] = (float)N;  l_data[off +  1] = (float)Nt;
     l_data[off +  2] = sTR;       l_data[off +  3] = sTG;
     l_data[off +  4] = sTB;       l_data[off +  5] = sTA;
@@ -339,15 +345,16 @@ __kernel void evaluate_candidates_v4(
     l_data[off + 12] = sCB2;      l_data[off + 13] = sCA2;
     l_data[off + 14] = sTCR;      l_data[off + 15] = sTCG;
     l_data[off + 16] = sTCB;      l_data[off + 17] = sTCA;
+    l_data[off + 18] = weightSum;
 
     barrier(CLK_LOCAL_MEM_FENCE);
 
     // Tree reduction: log2(256) = 8 rounds.
     for (int stride = WG_SIZE / 2; stride > 0; stride >>= 1) {
         if (lid < stride) {
-            int a = lid * 18;
-            int b = (lid + stride) * 18;
-            for (int k = 0; k < 18; k++) {
+            int a = lid * 19;
+            int b = (lid + stride) * 19;
+            for (int k = 0; k < 19; k++) {
                 l_data[a + k] += l_data[b + k];
             }
         }
@@ -364,6 +371,7 @@ __kernel void evaluate_candidates_v4(
     sCR = l_data[6];  sCG = l_data[7];  sCB = l_data[8];  sCA = l_data[9];
     sCR2= l_data[10]; sCG2= l_data[11]; sCB2= l_data[12]; sCA2= l_data[13];
     sTCR= l_data[14]; sTCG= l_data[15]; sTCB= l_data[16]; sTCA= l_data[17];
+    weightSum = l_data[18];
 
     // Hard reject (same thresholds as v3).
     if (N == 0 || Nt > 64 || Nt * 400 > N) {
@@ -374,7 +382,7 @@ __kernel void evaluate_candidates_v4(
         return;
     }
 
-    float Nf = (float)N;
+    float Nf = weightSum;
     float invN = 1.0f / Nf;
     float invA = 1.0f - ca;
 
@@ -507,7 +515,8 @@ __kernel void compute_error_grid(
         int row = y * width;
         for (int x = x0; x < x1; ++x) {
             int p = row + x;
-            if (opaqueMask[p] == 0) {
+            float weight = (float)opaqueMask[p];
+            if (weight == 0.0f) {
                 continue;
             }
             float4 t = target[p];
@@ -516,7 +525,7 @@ __kernel void compute_error_grid(
             float dg = t.y - s.y;
             float db = t.z - s.z;
             float da = t.w - s.w;
-            sum += dr * dr + dg * dg + db * db + da * da;
+            sum += (dr * dr + dg * dg + db * db + da * da) * weight;
         }
     }
     gridOut[gy * gridW + gx] = sum;
@@ -706,6 +715,7 @@ __kernel void evaluate_candidates_ssim(
     yMax = min(height - 1, yMax);
 
     // MSE statistics (same as evaluate_candidates_v3)
+    float weightSum = 0.0f;
     int N = 0, Nt = 0;
     float sTR = 0.0f, sTG = 0.0f, sTB = 0.0f, sTA = 0.0f;
     float sCR = 0.0f, sCG = 0.0f, sCB = 0.0f, sCA = 0.0f;
@@ -726,7 +736,8 @@ __kernel void evaluate_candidates_ssim(
             if (xr * xr * invRX2 + yr * yr * invRY2 > 1.0f) continue;
 
             int p = row + x;
-            if (opaqueMask[p] == 0) {
+            float weight = (float)opaqueMask[p];
+            if (weight == 0.0f) {
                 Nt++;
                 continue;
             }
@@ -734,13 +745,14 @@ __kernel void evaluate_candidates_ssim(
             float4 t = target[p];
             float4 s = current[p];
 
-            sTR += t.x; sTG += t.y; sTB += t.z; sTA += t.w;
-            sCR += s.x; sCG += s.y; sCB += s.z; sCA += s.w;
-            sCR2 += s.x * s.x; sCG2 += s.y * s.y;
-            sCB2 += s.z * s.z; sCA2 += s.w * s.w;
-            sTCR += t.x * s.x; sTCG += t.y * s.y;
-            sTCB += t.z * s.z; sTCA += t.w * s.w;
+            sTR += (t.x) * weight; sTG += (t.y) * weight; sTB += (t.z) * weight; sTA += (t.w) * weight;
+            sCR += (s.x) * weight; sCG += (s.y) * weight; sCB += (s.z) * weight; sCA += (s.w) * weight;
+            sCR2 += (s.x * s.x) * weight; sCG2 += (s.y * s.y) * weight;
+            sCB2 += (s.z * s.z) * weight; sCA2 += (s.w * s.w) * weight;
+            sTCR += (t.x * s.x) * weight; sTCG += (t.y * s.y) * weight;
+            sTCB += (t.z * s.z) * weight; sTCA += (t.w * s.w) * weight;
             ssimSum += ssim_map[p];
+            weightSum += weight;
             N++;
         }
     }
@@ -753,7 +765,7 @@ __kernel void evaluate_candidates_ssim(
         return;
     }
 
-    float Nf = (float)N;
+    float Nf = weightSum;
     float invN = 1.0f / Nf;
     float invA = 1.0f - ca;
 
